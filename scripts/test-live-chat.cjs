@@ -82,7 +82,12 @@ async function main() {
   await event(customer, "session_joined", () => customer.emit("join_session", { sessionId }));
   await event(customer, "balance_update", () => astrologer.emit("join_session", { sessionId }));
   const first = await event(astrologer, "receive_message", () => customer.emit("send_message", { sessionId, content: "Automated release QA: customer to astrologer." }));
-  const reply = await event(customer, "receive_message", () => astrologer.emit("send_message", { sessionId, content: "Automated release QA: astrologer reply received." }), message => message.senderId === provider.id);
+  const [reply, acknowledgement] = await Promise.all([
+    event(customer, "receive_message", undefined, message => message.senderId === provider.id),
+    astrologer.timeout(15000).emitWithAck("send_message", { sessionId, content: "Automated release QA: astrologer reply received." }),
+  ]);
+  assert.equal(acknowledgement.success, true, "Deployed Render server confirms message persistence");
+  assert.equal(acknowledgement.message.id, reply.id);
   assert.equal(first.senderId, seeker.id);
   assert.equal(reply.senderId, provider.id);
   const typing = await event(customer, "user_typing", () => astrologer.emit("typing", { sessionId, isTyping: true }));
