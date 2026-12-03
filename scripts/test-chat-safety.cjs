@@ -67,16 +67,24 @@ async function main() {
   assert.equal(setup.status, 0, setup.stderr);
   schemaCreated = true;
   const seeker = await prisma.user.create({ data: { name: "QA seeker", email: "qa-seeker@example.invalid", password: "test-only", introOfferUsed: true, walletBalance: 100 } });
-  const astrologer = await prisma.user.create({ data: { name: "QA provider", email: "qa-provider@example.invalid", password: "test-only", role: "ASTROLOGER", astrologerProfile: { create: { ratePerMin: 1 } } }, include: { astrologerProfile: true } });
+  const astrologer = await prisma.user.create({ data: { name: "QA provider", email: "qa-provider@example.invalid", password: "test-only", role: "ASTROLOGER", astrologerProfile: { create: { ratePerMin: 1, isOnline: true } } }, include: { astrologerProfile: true } });
   const outsider = await prisma.user.create({ data: { name: "QA outsider", email: "qa-outsider@example.invalid", password: "test-only" } });
   child(path.resolve("apps/socket-server/dist/index.js"), [], process.cwd(), { PORT: "3106" });
-  child(path.resolve("node_modules/next/dist/bin/next"), ["dev", "--port", "3105"], path.resolve("apps/web"), { NODE_ENV: "development" });
+  const productionBuild = process.argv.includes("--production-build");
+  child(path.resolve("node_modules/next/dist/bin/next"), [productionBuild ? "start" : "dev", "--port", "3105"], path.resolve("apps/web"), { NODE_ENV: productionBuild ? "production" : "development" });
   await waitReady("http://localhost:3106/health");
   await waitReady(base + "/api/user/blocks");
   const token = mobileToken(seeker);
   const otherToken = mobileToken(outsider);
   assert.equal((await request("/api/user/blocks")).status, 401);
   assert.equal((await request("/api/admin/reports", token)).status, 403);
+  assert.equal((await request("/api/user/wallet/topup", token, "POST", { amount: 10000 })).status, 410);
+  assert.equal(fs.existsSync("apps/web/src/app/api/dev/wipe/route.ts"), false);
+  assert.equal(fs.existsSync("apps/web/src/app/api/dev/seed-admin/route.ts"), false);
+  if (productionBuild) {
+    assert.equal((await request("/api/dev/wipe")).status, 404);
+    assert.equal((await request("/api/dev/seed-admin")).status, 404);
+  }
   const started = await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id });
   assert.equal(started.status, 200);
   const session = await prisma.chatSession.findFirstOrThrow({ where: { userId: seeker.id } });
@@ -111,8 +119,33 @@ async function main() {
   await request("/api/user/blocks", token, "DELETE", { blockedId: astrologer.id });
   assert.equal(await prisma.userBlock.count(), 0);
   assert.equal((await prisma.chatSession.findUniqueOrThrow({ where: { id: session.id } })).status, "ENDED");
-  assert.equal((await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id })).status, 200);
-  await request("/api/user/blocks", mobileToken(astrologer), "POST", { sessionId: session.id });
+  const nextSession = await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id });
+  assert.equal(nextSession.status, 200);
+  assert.notEqual(nextSession.body.sessionId, session.id, "New consultations must not reopen ended history");
+  const simultaneous = await Promise.all([1, 2].map(() => request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id })));
+  assert.ok(simultaneous.every(result => result.status === 200 && result.body.sessionId === nextSession.body.sessionId), "Concurrent requests resume one session");
+  const resumedSession = nextSession.body.sessionId;
+  let billingStarts = 0;
+  first.on("billing_started", () => billingStarts++);
+  await event(first, "session_joined", () => first.emit("join_session", { sessionId: resumedSession }));
+  const anotherProvider = await connect(astrologer);
+  await event(first, "balance_update", () => {
+    provider.emit("join_session", { sessionId: resumedSession });
+    anotherProvider.emit("join_session", { sessionId: resumedSession });
+  });
+  assert.equal(billingStarts, 1, "Simultaneous provider tabs start only one billing timer");
+  assert.equal((await request("/api/chat/cancel", token, "POST", { sessionId: resumedSession })).status, 409, "Cancellation cannot erase a billed consultation");
+  const confirmed = await first.timeout(15000).emitWithAck("send_message", { sessionId: resumedSession, content: "QA acknowledged draft" });
+  assert.equal(confirmed.success, true);
+  assert.ok(await prisma.message.findUnique({ where: { id: confirmed.message.id } }));
+  const disconnected = event(first, "session_ended");
+  provider.disconnect(); anotherProvider.disconnect();
+  assert.equal((await disconnected).reason, "participant_disconnected");
+  const stoppedBalance = (await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).walletBalance;
+  await delay(1500);
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).walletBalance, stoppedBalance);
+  const reverseSession = await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id });
+  await request("/api/user/blocks", mobileToken(astrologer), "POST", { sessionId: reverseSession.body.sessionId });
   assert.equal((await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id })).status, 403, "Reverse-direction block must be enforced");
   // Exercise real moderation handlers with only the auth session stubbed.
   let adminIdentity = { id: outsider.id, role: "USER" };
@@ -129,6 +162,55 @@ async function main() {
   assert.equal((await review({ id: report.id, status: "RESOLVED", adminNote: "QA removal", action: "REMOVE_MESSAGE" })).status, 200);
   assert.equal((await prisma.message.findUniqueOrThrow({ where: { id: message.id } })).content, "[Message removed by support]");
   assert.equal((await prisma.contentReport.findUniqueOrThrow({ where: { id: report.id } })).content, "QA message to report");
+  await prisma.astrologer.update({ where: { id: astrologer.astrologerProfile.id }, data: { isOnline: false } });
+  await prisma.userBlock.deleteMany({});
+  assert.equal((await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id })).status, 409);
+  assert.equal((await request("/api/chat/start", mobileToken(astrologer), "POST", { astrologerId: astrologer.astrologerProfile.id })).status, 403);
+
+  // Mock only the gateway: crediting and duplicate protection use real isolated PostgreSQL transactions.
+  const crypto = require("node:crypto");
+  const paymentSecret = "isolated-qa-payment-secret";
+  const orderId = "order_qa123", paymentId = "pay_qa123";
+  let gatewayOrder = { id: orderId, amount: 1000, currency: "INR", notes: { userId: seeker.id, purpose: "wallet_top_up" } };
+  let gatewayPayment = { id: paymentId, order_id: orderId, amount: 1000, currency: "INR", status: "captured", amount_refunded: 0 };
+  class Gateway { orders = { fetch: async () => gatewayOrder }; payments = { fetch: async () => gatewayPayment }; }
+  const paymentModule = { exports: {} };
+  const paymentCode = ts.transpileModule(fs.readFileSync("apps/web/src/app/api/user/wallet/verify/route.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
+  vm.runInNewContext(paymentCode, { exports: paymentModule.exports, module: paymentModule, Buffer, console,
+    process: { env: { ...process.env, RAZORPAY_KEY_ID: "rzp_test_qa", RAZORPAY_KEY_SECRET: paymentSecret } },
+    require: name => name === "@astrology/db" ? { prisma } : name === "@/lib/mobile-auth" ? { getRequestUser: async () => ({ id: seeker.id, role: "USER" }) } : name === "@/lib/push-notifications" ? { sendPushToUsers: async () => {} } : name === "razorpay" ? Gateway : require(name) });
+  const paymentBody = { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: crypto.createHmac("sha256", paymentSecret).update(`${orderId}|${paymentId}`).digest("hex") };
+  const verify = body => paymentModule.exports.POST({ json: async () => body });
+  assert.equal((await verify({})).status, 400);
+  assert.equal((await verify({ ...paymentBody, razorpay_signature: "0".repeat(64) })).status, 400);
+  gatewayPayment.status = "authorized";
+  assert.equal((await verify(paymentBody)).status, 409);
+  gatewayPayment.status = "captured";
+  gatewayPayment.amount = 2000;
+  assert.equal((await verify(paymentBody)).status, 409);
+  gatewayPayment.amount = 1000;
+  gatewayOrder.notes.userId = outsider.id;
+  assert.equal((await verify(paymentBody)).status, 403);
+  gatewayOrder.notes.userId = seeker.id;
+  const beforeCredit = (await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).walletBalance;
+  const credits = await Promise.all([verify(paymentBody), verify(paymentBody)]);
+  assert.ok(credits.every(response => response.status === 200));
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).walletBalance, beforeCredit + 10);
+  assert.equal(await prisma.transaction.count({ where: { referenceId: orderId } }), 1);
+  assert.equal((await verify(paymentBody)).status, 200);
+  await prisma.user.update({ where: { id: seeker.id }, data: { introOfferUsed: false, freeMinutesLeft: 0 } });
+  gatewayOrder = { ...gatewayOrder, id: "order_intro123", amount: 100, notes: { userId: seeker.id, purpose: "intro_chat_pass" } };
+  gatewayPayment = { ...gatewayPayment, id: "pay_intro123", order_id: gatewayOrder.id, amount: 100 };
+  const introBody = () => ({ razorpay_order_id: gatewayOrder.id, razorpay_payment_id: gatewayPayment.id, razorpay_signature: crypto.createHmac("sha256", paymentSecret).update(`${gatewayOrder.id}|${gatewayPayment.id}`).digest("hex") });
+  assert.equal((await verify(introBody())).status, 200);
+  assert.equal((await verify(introBody())).status, 200);
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).freeMinutesLeft, 3);
+  gatewayOrder.id = "order_intro456";
+  gatewayPayment.id = "pay_intro456";
+  gatewayPayment.order_id = gatewayOrder.id;
+  assert.equal((await verify(introBody())).status, 409, "A second order cannot grant the one-time intro again");
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).freeMinutesLeft, 3);
+  console.log("PASS: captured gateway payment required; bad payload/signature/amount/owner rejected; concurrent callbacks and retries credit once; mock top-up and destructive dev endpoints unavailable; offline providers rejected; ended sessions stay ended; concurrent starts/joins use one session/timer; acknowledged messages persist; disconnect stops billing; cancellation preserves charges.");
   console.log("PASS: isolated API/socket QA: participant authorization, persistent message reports, block/unblock ownership, both block directions, no messages/rejoin/restart or billing after blocking, admin authorization, required review notes, removal with evidence retained. Production data was not used.");
 }
 main().catch(error => { console.error(error.stack); console.error(logs); process.exitCode = 1; }).finally(async () => {

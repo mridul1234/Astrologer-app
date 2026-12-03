@@ -42,6 +42,7 @@ export default function ChatScreen() {
   const [typing, setTyping] = useState(false);
   const [ended, setEnded] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [sending, setSending] = useState(false);
   const [astrologerJoined, setAstrologerJoined] = useState(false);
   const [billingStarted, setBillingStarted] = useState(false);
   const [duration, setDuration] = useState(0);
@@ -81,7 +82,7 @@ export default function ChatScreen() {
         setChat({ ...session, messages: allMessages });
         setEnded(session.status === "ENDED");
         setWaitLeft(Math.max(0, 600 - Math.floor((Date.now() - startedAtMs) / 1000)));
-        setBalance(profile.walletBalance || session.user.walletBalance || 0);
+        setBalance(profile.walletBalance ?? session.user.walletBalance ?? 0);
         const nextFreeMinutes = profile.freeMinutesLeft || 0;
         freeMinutesLeftRef.current = nextFreeMinutes;
         setIntroSecondsLeft(nextFreeMinutes * 60);
@@ -99,6 +100,10 @@ export default function ChatScreen() {
           client.emit("join_session", { sessionId });
         });
         client.on("disconnect", () => setConnected(false));
+        client.on("connect_error", () => setConnected(false));
+        client.on("error", ({ message }: { message?: string } = {}) => {
+          Alert.alert("Chat unavailable", message || "Please reconnect and try again.");
+        });
         client.on("astrologer_joined", () => setAstrologerJoined(true));
         client.on("billing_started", () => {
           setAstrologerJoined(true);
@@ -135,7 +140,9 @@ export default function ChatScreen() {
           setBillingStarted(false);
           void refresh();
         });
-      } catch {
+      } catch (error: any) {
+        if (!active) return;
+        Alert.alert("Could not open chat", error?.message || "Please check your connection and try again.");
         router.back();
       }
     })();
@@ -194,16 +201,36 @@ export default function ChatScreen() {
       { text: "I agree", onPress: () => { setRulesAccepted(true); void SecureStore.setItemAsync("chat-safety-20261007", "accepted"); resolve(true); } },
     ], { cancelable: true, onDismiss: () => resolve(false) }));
   };
+  const sendContent = async (content: string) => {
+    const client = socket.current;
+    if (!client?.connected) {
+      Alert.alert("Chat disconnected", "Please wait for the connection to return before sending.");
+      return false;
+    }
+    setSending(true);
+    try {
+      const result = await client.timeout(15000).emitWithAck("send_message", { sessionId, content }) as { success: boolean; error?: string };
+      if (!result?.success) throw new Error(result?.error || "Message was not saved.");
+      return true;
+    } catch (error: any) {
+      Alert.alert("Message not confirmed", error?.message || "Check the conversation before trying again. Your text draft has been kept.");
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
   const send = async () => {
-    if (!text.trim() || !astrologerJoined || ended) return;
+    if (sending || !text.trim() || !astrologerJoined || ended) return;
     if (!await ensureChatRules()) return;
-    socket.current?.emit("send_message", { sessionId, content: text.trim() });
-    socket.current?.emit("typing", { sessionId, isTyping: false });
-    setText("");
+    const draft = text;
+    if (await sendContent(draft.trim())) {
+      socket.current?.emit("typing", { sessionId, isTyping: false });
+      setText(current => current === draft ? "" : current);
+    }
   };
 
   const sendImage = async () => {
-    if (!astrologerJoined || ended) return;
+    if (sending || !astrologerJoined || ended) return;
     if (!await ensureChatRules()) return;
     try {
       const picked = await ImagePicker.launchImageLibraryAsync({
@@ -226,12 +253,18 @@ export default function ChatScreen() {
         Alert.alert("Image is too large", "Please choose a smaller image or screenshot.");
         return;
       }
-      socket.current?.emit("send_message", { sessionId, content: payload });
+      await sendContent(payload);
     } catch (error: any) {
       Alert.alert("Could not share image", error?.message || "Please try again.");
     }
   };
-  const end = () => socket.current?.emit("end_session", { sessionId });
+  const end = () => {
+    if (!socket.current?.connected) {
+      Alert.alert("Chat disconnected", "Reconnect to end the chat. Billing stops at the next minute boundary if either participant remains disconnected.");
+      return;
+    }
+    socket.current.emit("end_session", { sessionId });
+  };
 
   const rechargeInChat = async (amount = 50) => {
     if (recharging) return;
@@ -415,7 +448,7 @@ export default function ChatScreen() {
           </View>
         ) : (
           <View style={[styles.composer, { paddingBottom: composerBottom }]}>
-            <Pressable onPress={sendImage} disabled={!astrologerJoined || ended} style={[styles.attach, (!astrologerJoined || ended) && styles.attachDisabled]}>
+            <Pressable onPress={sendImage} disabled={sending || !connected || !astrologerJoined || ended} style={[styles.attach, (sending || !connected || !astrologerJoined || ended) && styles.attachDisabled]}>
               <Ionicons name="image-outline" size={24} color={astrologerJoined && !ended ? colors.orange : "#A8A29E"} />
             </Pressable>
             <TextInput
@@ -430,7 +463,7 @@ export default function ChatScreen() {
               editable={astrologerJoined && !ended}
               onSubmitEditing={send}
             />
-            <Pressable onPress={send} disabled={!text.trim() || !astrologerJoined} style={[styles.send, (!text.trim() || !astrologerJoined) && styles.sendDisabled]}><Text style={styles.sendText}>↑</Text></Pressable>
+            <Pressable onPress={send} disabled={sending || !connected || !text.trim() || !astrologerJoined} style={[styles.send, (sending || !connected || !text.trim() || !astrologerJoined) && styles.sendDisabled]}>{sending ? <ActivityIndicator color={colors.white} size="small" /> : <Text style={styles.sendText}>↑</Text>}</Pressable>
           </View>
         )}
       </KeyboardAvoidingView>

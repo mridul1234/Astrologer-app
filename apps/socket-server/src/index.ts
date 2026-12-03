@@ -56,6 +56,7 @@ interface SessionMeta {
 }
 const billingTimers = new Map<string, NodeJS.Timeout>();
 const activeSessions = new Map<string, SessionMeta>();
+const billingStarting = new Set<string>();
 const billingInterval = process.env.NODE_ENV === "test" ? 1000 : 60_000;
 
 async function interactionBlocked(first: string, second: string) {
@@ -167,15 +168,22 @@ io.on("connection", (socket) => {
       if (session.userId === userId && astrologerInRoom) {
         socket.emit("astrologer_joined");
       }
+      if (astrologerInRoom && userInRoom && billingTimers.has(sessionId)) socket.emit("billing_started");
 
       // Start billing timer only when BOTH are in the room
-      if (astrologerInRoom && userInRoom && !billingTimers.has(sessionId)) {
+      if (astrologerInRoom && userInRoom && !billingTimers.has(sessionId) && !billingStarting.has(sessionId)) {
+        billingStarting.add(sessionId);
+        try {
         // Fetch platform commission
         const commissionSetting = await prisma.systemSetting.findUnique({ where: { key: "PLATFORM_COMMISSION" } });
         const commissionPerc = commissionSetting ? Number(commissionSetting.value) : 20; // Default 20%
         
         const grossRate = session.astrologer.ratePerMin;
         const netRate = grossRate * (1 - (commissionPerc / 100));
+        if (!Number.isFinite(grossRate) || grossRate <= 0 || !Number.isFinite(commissionPerc) || commissionPerc < 0 || commissionPerc > 100) {
+          await endSession(sessionId, "billing_error");
+          return;
+        }
 
         const meta = {
           userId: session.userId,
@@ -185,12 +193,20 @@ io.on("connection", (socket) => {
           netRatePerMin: netRate,
         };
         activeSessions.set(sessionId, meta);
+        let charging = false;
 
         // Function to charge 1 minute
         const chargeMinute = async () => {
+          if (charging) return;
+          charging = true;
           try {
             const currentMeta = activeSessions.get(sessionId);
             if (!currentMeta) return;
+            const participants = await io.in(sessionId).fetchSockets();
+            if (!participants.some(s => s.data.userId === currentMeta.userId) || !participants.some(s => s.data.userId === currentMeta.astrologerUserId)) {
+              await endSession(sessionId, "participant_disconnected");
+              return;
+            }
 
             let stopReason: string | null = null;
             const update = await prisma.$transaction(async tx => {
@@ -201,6 +217,12 @@ io.on("connection", (socket) => {
               { blockerId: currentMeta.astrologerUserId, blockedId: currentMeta.userId },
             ] } });
             if (state?.status !== "ACTIVE" || blocked) { stopReason = "blocked_or_ended"; return null; }
+            // The persisted debit survives reconnects/restarts; never bill the same minute twice.
+            const lastDebit = await tx.transaction.findFirst({
+              where: { userId: currentMeta.userId, type: "DEBIT", reason: { in: [`Chat - session ${sessionId}`, `Intro Chat Pass minute - session ${sessionId}`] } },
+              orderBy: { createdAt: "desc" }, select: { createdAt: true },
+            });
+            if (lastDebit && Date.now() - lastDebit.createdAt.getTime() < billingInterval) return null;
             // All money writes share the session lock with blocking/end requests.
             await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${currentMeta.userId} FOR UPDATE`;
             const user = await tx.user.findUnique({
@@ -301,11 +323,14 @@ io.on("connection", (socket) => {
                 isFreeMinute: false,
               };
             }
-            });
+            }, { timeout: 15000 });
             if (stopReason) await endSession(sessionId, stopReason);
             else if (update) io.to(sessionId).emit("balance_update", update);
           } catch (err) {
             console.error("[Billing] Error:", err);
+            await endSession(sessionId, "billing_error");
+          } finally {
+            charging = false;
           }
         };
 
@@ -319,6 +344,9 @@ io.on("connection", (socket) => {
         chargeMinute(); // fire-and-forget: charges minute 1 without delaying the clock start
         const timer = setInterval(chargeMinute, billingInterval);
         billingTimers.set(sessionId, timer);
+        } finally {
+          billingStarting.delete(sessionId);
+        }
       }
     } catch (err) {
       console.error("[join_session] Error:", err);
@@ -328,14 +356,15 @@ io.on("connection", (socket) => {
   // Send a message
   socket.on(
     "send_message",
-    async ({ sessionId, content }: { sessionId: string; content: string }) => {
-      if (typeof content !== "string" || !content.trim() || content.length > 8_000_000) return;
+    async ({ sessionId, content }: { sessionId: string; content: string }, acknowledge?: (result: { success: boolean; message?: unknown; error?: string }) => void) => {
+      const reply = (result: { success: boolean; message?: unknown; error?: string }) => { if (typeof acknowledge === "function") acknowledge(result); };
+      if (typeof content !== "string" || !content.trim() || content.length > 850_000) { reply({ success: false, error: "Message is empty or too large" }); return; }
       try {
         const session = await prisma.chatSession.findUnique({
           where: { id: sessionId },
           include: { astrologer: { include: { user: { select: { name: true } } } }, user: { select: { name: true } } },
         });
-        if (!session || (session.userId !== userId && session.astrologer.userId !== userId)) return socket.emit("error", { message: "Unauthorized" });
+        if (!session || (session.userId !== userId && session.astrologer.userId !== userId)) { reply({ success: false, error: "Unauthorized" }); return socket.emit("error", { message: "Unauthorized" }); }
         const message = await prisma.$transaction(async tx => {
           await tx.$queryRaw`SELECT id FROM "ChatSession" WHERE id = ${sessionId} FOR UPDATE`;
           const state = await tx.chatSession.findUnique({ where: { id: sessionId } });
@@ -346,8 +375,9 @@ io.on("connection", (socket) => {
           if (state?.status !== "ACTIVE" || block) return null;
           return tx.message.create({ data: { sessionId, senderId: userId, content: content.trim() } });
         });
-        if (!message) return socket.emit("error", { message: "Conversation blocked or ended" });
+        if (!message) { reply({ success: false, error: "Conversation blocked or ended" }); return socket.emit("error", { message: "Conversation blocked or ended" }); }
         io.to(sessionId).emit("receive_message", message);
+        reply({ success: true, message });
         const recipientId = userId === session.userId ? session.astrologer.userId : session.userId;
         const socketsInRoom = await io.in(sessionId).fetchSockets();
         const recipientInRoom = socketsInRoom.some(s => s.data.userId === recipientId);
@@ -361,6 +391,7 @@ io.on("connection", (socket) => {
           });
         }
       } catch (error) {
+        reply({ success: false, error: "Could not save message. Please reconnect and try again." });
         console.error("[send_message] Push lookup error:", error);
       }
     }
@@ -397,10 +428,10 @@ async function endSession(sessionId: string, reason: string) {
   activeSessions.delete(sessionId);
 
   try {
-    await prisma.chatSession.update({
-      where: { id: sessionId },
-      data: { status: "ENDED", endedAt: new Date() },
-    });
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "ChatSession" WHERE id = ${sessionId} FOR UPDATE`;
+      await tx.chatSession.updateMany({ where: { id: sessionId, status: "ACTIVE" }, data: { status: "ENDED", endedAt: new Date() } });
+    }, { timeout: 15000 });
   } catch (err) {
     console.error("[endSession] DB error:", err);
   }

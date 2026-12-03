@@ -11,7 +11,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = await req.json();
+  const body = await req.json().catch(() => null);
+  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body || {};
+  if (typeof razorpay_order_id !== "string" || !/^order_[A-Za-z0-9]+$/.test(razorpay_order_id)
+    || typeof razorpay_payment_id !== "string" || !/^pay_[A-Za-z0-9]+$/.test(razorpay_payment_id)
+    || typeof razorpay_signature !== "string" || !/^[a-f0-9]{64}$/i.test(razorpay_signature)) {
+    return NextResponse.json({ error: "Invalid payment details" }, { status: 400 });
+  }
+  if (!process.env.RAZORPAY_KEY_SECRET || !process.env.RAZORPAY_KEY_ID) {
+    return NextResponse.json({ error: "Payment service is unavailable" }, { status: 503 });
+  }
 
   // Cryptographic signature verification
   const expectedSignature = crypto
@@ -19,7 +28,7 @@ export async function POST(req: NextRequest) {
     .update(`${razorpay_order_id}|${razorpay_payment_id}`)
     .digest("hex");
 
-  if (expectedSignature !== razorpay_signature) {
+  if (!crypto.timingSafeEqual(Buffer.from(expectedSignature, "hex"), Buffer.from(razorpay_signature, "hex"))) {
     return NextResponse.json({ error: "Invalid payment signature" }, { status: 400 });
   }
 
@@ -27,7 +36,21 @@ export async function POST(req: NextRequest) {
     key_id: process.env.RAZORPAY_KEY_ID!,
     key_secret: process.env.RAZORPAY_KEY_SECRET!,
   });
-  const order = await (razorpay.orders as any).fetch(razorpay_order_id);
+  let order;
+  let payment;
+  try {
+    [order, payment] = await Promise.all([
+      razorpay.orders.fetch(razorpay_order_id),
+      razorpay.payments.fetch(razorpay_payment_id),
+    ]);
+  } catch {
+    return NextResponse.json({ error: "Could not confirm payment. Please retry verification." }, { status: 502 });
+  }
+  if (payment.order_id !== razorpay_order_id || payment.currency !== "INR" || order.currency !== "INR"
+    || Number(payment.amount) !== Number(order.amount) || payment.status !== "captured"
+    || Number(payment.amount_refunded || 0) !== 0) {
+    return NextResponse.json({ error: "Payment is not a matching captured INR payment" }, { status: 409 });
+  }
   const amountNum = Number(order.amount) / 100;
   const isIntroChatPass = order.notes?.purpose === "intro_chat_pass";
 
@@ -37,7 +60,8 @@ export async function POST(req: NextRequest) {
   if (isIntroChatPass && amountNum !== 1) {
     return NextResponse.json({ error: "Invalid intro chat pass amount" }, { status: 400 });
   }
-  if (!isIntroChatPass && amountNum < 10) {
+  if (!Number.isFinite(amountNum) || !Number.isInteger(Number(order.amount)) || amountNum > 100000
+    || (!isIntroChatPass && amountNum < 10)) {
     return NextResponse.json({ error: "Invalid wallet top-up amount" }, { status: 400 });
   }
 
@@ -46,11 +70,17 @@ export async function POST(req: NextRequest) {
     where: { referenceId: razorpay_order_id },
   });
   if (existing) {
-    return NextResponse.json({ error: "Payment already processed" }, { status: 400 });
+    if (existing.userId !== session.id) return NextResponse.json({ error: "Payment belongs to another account" }, { status: 403 });
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: session.id } });
+    return NextResponse.json({ success: true, alreadyProcessed: true, balance: user.walletBalance, introMinutesLeft: user.freeMinutesLeft });
   }
 
   try {
-    const user = await prisma.$transaction(async (tx: any) => {
+    const user = await prisma.$transaction(async tx => {
+      // Serialize retries before checking the unique gateway order reference.
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${session.id} FOR UPDATE`;
+      const processed = await tx.transaction.findUnique({ where: { referenceId: razorpay_order_id } });
+      if (processed) return tx.user.findUniqueOrThrow({ where: { id: session.id } });
       if (isIntroChatPass) {
         const claimedOffer = await tx.user.updateMany({
           where: { id: session.id, introOfferUsed: false },

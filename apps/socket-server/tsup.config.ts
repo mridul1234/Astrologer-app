@@ -5,4 +5,5 @@ export default defineConfig({
   format: ['cjs'],
   clean: true,
   noExternal: ['@astrology/db'],
+  external: ['@prisma/client', '@prisma/client/runtime/library', '.prisma/client'],
 });

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@astrology/db";
 import { getRequestUser } from "@/lib/mobile-auth";
 import { sendPushToUsers } from "@/lib/push-notifications";
+import { notifySafetyEnd } from "@/lib/chat-safety";
 
 /**
  * POST /api/chat/cancel
@@ -15,8 +16,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { sessionId } = await req.json();
-  if (!sessionId) {
+  const { sessionId } = await req.json().catch(() => ({}));
+  if (typeof sessionId !== "string" || !sessionId) {
     return NextResponse.json({ error: "sessionId required" }, { status: 400 });
   }
 
@@ -25,7 +26,6 @@ export async function POST(req: NextRequest) {
     include: {
       user: true,
       astrologer: { select: { userId: true } },
-      messages: { select: { createdAt: true } },
     },
   });
 
@@ -43,34 +43,25 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Session already ended" }, { status: 400 });
   }
 
-  const startedAtMs = chatSession.startedAt.getTime();
-  const hasCurrentMessages = chatSession.messages.some((m: any) => m.createdAt.getTime() >= startedAtMs);
-  if (chatSession.totalCost > 0 || hasCurrentMessages) {
+  const cancelled = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ChatSession" WHERE id = ${sessionId} FOR UPDATE`;
+    const current = await tx.chatSession.findUniqueOrThrow({ where: { id: sessionId } });
+    if (current.status !== "ACTIVE") return false;
+    const messages = await tx.message.count({ where: { sessionId } });
+    const debit = await tx.transaction.findFirst({ where: { userId: current.userId, type: "DEBIT", reason: { in: [`Chat - session ${sessionId}`, `Intro Chat Pass minute - session ${sessionId}`] } } });
+    if (current.totalCost > 0 || messages || debit) return false;
+    await tx.chatSession.update({ where: { id: sessionId }, data: { status: "ENDED", endedAt: new Date() } });
+    await tx.transaction.create({ data: { userId: current.userId, amount: 0, type: "CREDIT", reason: isUser ? "Chat cancelled by user before astrologer joined (no charge)" : "Chat cancelled by astrologer (no charge)" } });
+    return true;
+  }, { timeout: 15000 });
+  if (!cancelled) {
     return NextResponse.json(
       { error: "Session has already started and cannot be cancelled." },
       { status: 409 }
     );
   }
 
-  await prisma.chatSession.update({
-    where: { id: sessionId },
-    data: {
-      status: "ENDED",
-      endedAt: new Date(),
-      totalCost: 0,
-    },
-  });
-
-  await prisma.transaction.create({
-    data: {
-      userId: chatSession.userId,
-      amount: 0,
-      type: "CREDIT",
-      reason: isUser
-        ? "Chat cancelled by user before astrologer joined (no charge)"
-        : "Chat cancelled by astrologer (no charge)",
-    },
-  });
+  await notifySafetyEnd([sessionId]);
 
   const recipientId = isUser ? chatSession.astrologer.userId : chatSession.userId;
   await sendPushToUsers([recipientId], {

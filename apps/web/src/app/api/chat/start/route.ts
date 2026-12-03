@@ -12,9 +12,10 @@ export async function POST(req: NextRequest) {
   if (!session?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (session.role !== "USER") return NextResponse.json({ error: "Only customer accounts can request consultations" }, { status: 403 });
 
-  const { astrologerId } = await req.json();
-  if (!astrologerId) {
+  const { astrologerId } = await req.json().catch(() => ({}));
+  if (typeof astrologerId !== "string" || !astrologerId) {
     return NextResponse.json({ error: "astrologerId required" }, { status: 400 });
   }
 
@@ -45,6 +46,7 @@ export async function POST(req: NextRequest) {
     { blockerId: astrologer.userId, blockedId: user.id },
   ] } });
   if (blocked) return NextResponse.json({ error: "This conversation is blocked. Manage your blocked users in Settings." }, { status: 403 });
+  if (!astrologer.isOnline) return NextResponse.json({ error: "This astrologer is offline. Please choose an available astrologer." }, { status: 409 });
 
   // After the intro pass is bought/used, allow entry when the user has intro-pass
   // minutes or enough wallet balance for the selected astrologer's per-minute rate.
@@ -59,32 +61,32 @@ export async function POST(req: NextRequest) {
   }
 
   // --- Check for an existing session between this user + astrologer ---
-  const existingSession = await prisma.chatSession.findFirst({
+  const { chatSession, resumed } = await prisma.$transaction(async tx => {
+  await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${session.id} FOR UPDATE`;
+  const existingSession = await tx.chatSession.findFirst({
     where: {
       userId: session.id,
       astrologerId,
+      status: "ACTIVE",
     },
     orderBy: { startedAt: "desc" },
   });
 
-  let chatSession;
-
   if (existingSession) {
-    // Reactivate existing session — reset startedAt so astrologer's countdown is fresh
-    chatSession = await prisma.chatSession.update({
-      where: { id: existingSession.id },
-      data: { status: "ACTIVE", endedAt: null, startedAt: new Date() },
-    });
+    // An active consultation may be resumed without resetting its billing clock.
+    return { chatSession: existingSession, resumed: true };
   } else {
     // Create a brand new session
-    chatSession = await prisma.chatSession.create({
+    const created = await tx.chatSession.create({
       data: {
         userId: session.id,
         astrologerId,
         status: "ACTIVE",
       },
     });
+    return { chatSession: created, resumed: false };
   }
+  }, { timeout: 15000 });
 
   // Generate a short-lived socket token for this user
   const socketToken = jwt.sign(
@@ -97,7 +99,7 @@ export async function POST(req: NextRequest) {
   // after() runs once the response has been sent, so the user is redirected to
   // the chat page immediately without waiting for external alert APIs.
   after(async () => {
-    console.log(`[chat/start] Astrologer ID: ${astrologer.id}, phoneNumber: ${astrologer.phoneNumber ?? "NOT SET"}, telegramChatId: ${astrologer.telegramChatId ?? "NOT SET"}`);
+    if (resumed) return;
     try {
       await sendPushToUsers([astrologer.userId], {
         title: "New chat request",
@@ -109,7 +111,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (astrologer.phoneNumber) {
-      console.log(`[chat/start] Sending Vobiz call alert to ${astrologer.phoneNumber} for user ${user.name}`);
       try {
         const result = await sendChatRequestCall({
           phoneNumber: astrologer.phoneNumber,
@@ -124,7 +125,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (astrologer.telegramChatId) {
-      console.log(`[chat/start] Sending Telegram notification to chat_id ${astrologer.telegramChatId} for user ${user.name}`);
       try {
         const result = await sendChatRequestNotification(
           astrologer.telegramChatId,
@@ -148,6 +148,6 @@ export async function POST(req: NextRequest) {
       ratePerMin: astrologer.ratePerMin,
     },
     freeMinutesLeft: user.freeMinutesLeft,
-    resumed: !!existingSession,
+    resumed,
   });
 }
