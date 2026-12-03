@@ -2,6 +2,8 @@ import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { prisma } from "@astrology/db";
 import bcrypt from "bcryptjs";
+import { randomBytes } from "node:crypto";
+import { consumeWebLoginProof } from "@/lib/web-login-proof";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   secret: process.env.NEXTAUTH_SECRET,
@@ -35,18 +37,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         password: { label: "Password (For Staff)", type: "password" },
         role: { label: "Role", type: "text" },
         name: { label: "Name", type: "text" },
+        loginProof: { label: "Verified OTP proof", type: "text" },
       },
       async authorize(credentials) {
         // --- 1. ADMIN & ASTROLOGER LOGIN (Email + Password) ---
         if (credentials?.email && credentials?.password) {
           const email = credentials.email as string;
           const user = await prisma.user.findUnique({ where: { email } });
-          if (!user) return null;
+          if (!user || (user.role !== "ADMIN" && user.role !== "ASTROLOGER")) return null;
           
           const isValid = await bcrypt.compare(credentials.password as string, user.password);
           if (!isValid) return null;
 
-          // Prevent generic users from using this portal if we want, but letting them is fine
           return {
             id: user.id,
             name: user.name,
@@ -55,9 +57,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           };
         }
 
-        // --- 2. USER LOGIN (Mock OTP via Phone) ---
+        // A phone number alone is never evidence of a verified OTP.
         if (credentials?.phone) {
           const phone = credentials.phone as string;
+          if (!await consumeWebLoginProof(phone, credentials.loginProof)) return null;
           const email = `${phone}@astrowalla.com`; // Translate phone to an internal email
           
           let user = await prisma.user.findUnique({
@@ -67,7 +70,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           // Auto-create USER on first OTP login
           if (!user) {
             const name = (credentials.name as string) || phone;
-            const hashed = await bcrypt.hash("dummy_otp_pass", 10);
+            const hashed = await bcrypt.hash(randomBytes(32).toString("hex"), 10);
             
             user = await prisma.user.create({
               data: {
@@ -80,6 +83,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             });
           }
 
+          if (user.role !== "USER") return null;
           return {
             id: user.id,
             name: user.name,

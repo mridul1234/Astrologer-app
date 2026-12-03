@@ -18,6 +18,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
           orderBy: { createdAt: "desc" }
         },
         chatSessions: {
+          where: { status: "ENDED" },
           select: { id: true }
         }
       }
@@ -27,7 +28,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       return NextResponse.json({ error: "Astrologer not found" }, { status: 404 });
     }
 
-  const orderCount = astrologer.chatSessions.length + astrologer.fakeOrders;
+  const orderCount = astrologer.chatSessions.length;
   const avgRating = astrologer.reviews.length > 0
       ? astrologer.reviews.reduce((acc: number, r: any) => acc + r.rating, 0) / astrologer.reviews.length
       : 0;

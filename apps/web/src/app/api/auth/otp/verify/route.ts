@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@astrology/db";
 import bcrypt from "bcryptjs";
+import { randomBytes } from "node:crypto";
+import { createWebLoginProof } from "@/lib/web-login-proof";
 import { createMobileAccessToken } from "@/lib/mobile-auth";
 import { normalizeIndianPhoneNumber } from "@/lib/vobiz";
 import { getPlayReviewUser, isPlayReviewPhone, verifyPlayReviewChallenge } from "@/lib/play-review-access";
@@ -36,7 +38,9 @@ export async function POST(req: NextRequest) {
   try {
     const { phone, verificationId, otp, client, name } = await req.json();
 
-    if (!phone || !verificationId || !otp) {
+    if (typeof phone !== "string" || !/^\d{10}$/.test(phone)
+      || typeof verificationId !== "string" || !verificationId || verificationId.length > 2048
+      || typeof otp !== "string" || !/^\d{4}$/.test(otp)) {
       return NextResponse.json(
         { error: "phone, verificationId, and otp are required." },
         { status: 400 }
@@ -57,7 +61,7 @@ export async function POST(req: NextRequest) {
 
     const authToken = await getMCAuthToken();
 
-    const validateUrl = `${BASE_URL}/verification/v3/validateOtp?countryCode=91&mobileNumber=${phone}&verificationId=${verificationId}&customerId=${CUSTOMER_ID}&code=${otp}`;
+    const validateUrl = `${BASE_URL}/verification/v3/validateOtp?${new URLSearchParams({ countryCode: "91", mobileNumber: phone, verificationId, customerId: CUSTOMER_ID, code: otp })}`;
 
     const validateRes = await fetch(validateUrl, {
       method: "GET",
@@ -69,7 +73,6 @@ export async function POST(req: NextRequest) {
     });
 
     const validateData = await validateRes.json();
-    console.log("MC Validate OTP response:", JSON.stringify(validateData));
 
     // MC response: verificationStatus === 'VERIFICATION_COMPLETED' on success
     const isVerified =
@@ -126,11 +129,12 @@ export async function POST(req: NextRequest) {
           data: {
             name: name?.trim() || phone,
             email,
-            password: await bcrypt.hash("dummy_otp_pass", 10),
+            password: await bcrypt.hash(randomBytes(32).toString("hex"), 10),
             role: "USER",
           },
         });
       }
+      if (user.role !== "USER") return NextResponse.json({ error: "Please use the staff login for this account." }, { status: 403 });
       return NextResponse.json({
         success: true,
         phone,
@@ -139,7 +143,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ success: true, phone });
+    return NextResponse.json({ success: true, phone, loginProof: await createWebLoginProof(phone) });
   } catch (err) {
     console.error("OTP verify route error:", err);
     return NextResponse.json(

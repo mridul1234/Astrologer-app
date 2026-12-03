@@ -25,6 +25,7 @@ yarn-error.log*
 !**/debug.keystore
 /release-private/
 /release-output/
+**/google-services.json
 **/.kotlin/
 
 # local env files

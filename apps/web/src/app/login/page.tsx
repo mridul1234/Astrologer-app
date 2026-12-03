@@ -121,6 +121,7 @@ export default function LoginPage() {
 
     const result = await signIn("credentials", {
       phone,
+      loginProof: verifyData.loginProof,
       redirect: false,
     });
 

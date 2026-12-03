@@ -2,8 +2,9 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const webRequire = require("node:module").createRequire(path.resolve("apps/web/package.json"));
 const { spawn, spawnSync } = require("node:child_process");
-require("@next/env").loadEnvConfig(path.resolve("apps/web"));
+webRequire("@next/env").loadEnvConfig(path.resolve("apps/web"));
 const schema = `qa_chat_safety_${Date.now()}`;
 assert.match(schema, /^qa_chat_safety_\d+$/);
 const database = new URL(process.env.DIRECT_URL || process.env.DATABASE_URL);
@@ -71,11 +72,22 @@ async function main() {
   const outsider = await prisma.user.create({ data: { name: "QA outsider", email: "qa-outsider@example.invalid", password: "test-only" } });
   child(path.resolve("apps/socket-server/dist/index.js"), [], process.cwd(), { PORT: "3106" });
   const productionBuild = process.argv.includes("--production-build");
-  child(path.resolve("node_modules/next/dist/bin/next"), [productionBuild ? "start" : "dev", "--port", "3105"], path.resolve("apps/web"), { NODE_ENV: productionBuild ? "production" : "development" });
+  child(webRequire.resolve("next/dist/bin/next"), [productionBuild ? "start" : "dev", "--port", "3105"], path.resolve("apps/web"), { NODE_ENV: productionBuild ? "production" : "development" });
   await waitReady("http://localhost:3106/health");
   await waitReady(base + "/api/user/blocks");
   const token = mobileToken(seeker);
   const otherToken = mobileToken(outsider);
+  const csrfResponse = await fetch(base + "/api/auth/csrf");
+  const csrf = await csrfResponse.json();
+  const csrfCookie = csrfResponse.headers.getSetCookie().map(cookie => cookie.split(";")[0]).join("; ");
+  const login = credentials => fetch(base + "/api/auth/callback/credentials", {
+    method: "POST", redirect: "manual", headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: csrfCookie, "X-Auth-Return-Redirect": "1" },
+    body: new URLSearchParams({ csrfToken: csrf.csrfToken, callbackUrl: base + "/home", ...credentials }),
+  });
+  const beforeLoginCount = await prisma.user.count();
+  const unverifiedLogin = await login({ phone: "9876543210" });
+  assert.match((await unverifiedLogin.json()).url, /error=/, "Phone-only web login must fail");
+  assert.equal(await prisma.user.count(), beforeLoginCount, "Unverified sign-in must not create an account");
   assert.equal((await request("/api/user/blocks")).status, 401);
   assert.equal((await request("/api/admin/reports", token)).status, 403);
   assert.equal((await request("/api/user/wallet/topup", token, "POST", { amount: 10000 })).status, 410);
@@ -152,7 +164,7 @@ async function main() {
   const ts = require("typescript");
   const compiled = ts.transpileModule(fs.readFileSync("apps/web/src/app/api/admin/reports/route.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
   const mod = { exports: {} };
-  vm.runInNewContext(compiled, { exports: mod.exports, module: mod, Date, process, require: name => name === "@astrology/db" ? { prisma } : name === "@/auth" ? { auth: async () => ({ user: adminIdentity }) } : name === "@/lib/chat-safety" ? { notifySafetyEnd: async () => {} } : require(name) });
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod, Date, process, require: name => name === "@astrology/db" ? { prisma } : name === "@/auth" ? { auth: async () => ({ user: adminIdentity }) } : name === "@/lib/chat-safety" ? { notifySafetyEnd: async () => {} } : webRequire(name) });
   assert.equal((await mod.exports.GET()).status, 403);
   adminIdentity = { id: outsider.id, role: "ADMIN" };
   assert.equal((await mod.exports.GET()).status, 200);
@@ -178,7 +190,7 @@ async function main() {
   const paymentCode = ts.transpileModule(fs.readFileSync("apps/web/src/app/api/user/wallet/verify/route.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
   vm.runInNewContext(paymentCode, { exports: paymentModule.exports, module: paymentModule, Buffer, console,
     process: { env: { ...process.env, RAZORPAY_KEY_ID: "rzp_test_qa", RAZORPAY_KEY_SECRET: paymentSecret } },
-    require: name => name === "@astrology/db" ? { prisma } : name === "@/lib/mobile-auth" ? { getRequestUser: async () => ({ id: seeker.id, role: "USER" }) } : name === "@/lib/push-notifications" ? { sendPushToUsers: async () => {} } : name === "razorpay" ? Gateway : require(name) });
+    require: name => name === "@astrology/db" ? { prisma } : name === "@/lib/mobile-auth" ? { getRequestUser: async () => ({ id: seeker.id, role: "USER" }) } : name === "@/lib/push-notifications" ? { sendPushToUsers: async () => {} } : name === "razorpay" ? Gateway : webRequire(name) });
   const paymentBody = { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: crypto.createHmac("sha256", paymentSecret).update(`${orderId}|${paymentId}`).digest("hex") };
   const verify = body => paymentModule.exports.POST({ json: async () => body });
   assert.equal((await verify({})).status, 400);
@@ -205,6 +217,36 @@ async function main() {
   assert.equal((await verify(introBody())).status, 200);
   assert.equal((await verify(introBody())).status, 200);
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).freeMinutesLeft, 3);
+  // Exercise real deletion and cascades only on disposable accounts in this isolated schema.
+  const disposable = await prisma.user.create({ data: { name: "QA delete", email: "delete@example.invalid", password: "test-only",
+    kundliProfile: { create: { fullName: "QA", dateOfBirth: "2000-01-01", timeOfBirth: "12:00", placeOfBirth: "QA" } },
+    pushTokens: { create: { token: "ExponentPushToken[isolated-deletion]", appType: "USER" } },
+    transactions: { create: { type: "CREDIT", amount: 0, reason: "QA deletion" } },
+  } });
+  const deleteToken = mobileToken(disposable);
+  const deleteSession = await prisma.chatSession.create({ data: { userId: disposable.id, astrologerId: astrologer.astrologerProfile.id } });
+  assert.equal((await request("/api/user/profile", deleteToken, "DELETE")).status, 409);
+  await prisma.chatSession.update({ where: { id: deleteSession.id }, data: { status: "ENDED", endedAt: new Date() } });
+  await prisma.message.createMany({ data: [
+    { senderId: disposable.id, sessionId: deleteSession.id, content: "QA user message" },
+    { senderId: astrologer.id, sessionId: deleteSession.id, content: "QA provider response" },
+  ] });
+  await prisma.review.create({ data: { userId: disposable.id, astrologerId: astrologer.astrologerProfile.id, sessionId: deleteSession.id, rating: 3 } });
+  await prisma.userBlock.create({ data: { blockerId: disposable.id, blockedId: astrologer.id } });
+  await prisma.contentReport.create({ data: { reporterId: disposable.id, targetId: astrologer.id, sessionId: deleteSession.id, reason: "Other", details: "QA delete" } });
+  assert.equal((await request("/api/user/profile", deleteToken, "DELETE")).status, 200);
+  assert.equal(await prisma.user.count({ where: { id: disposable.id } }), 0);
+  assert.equal(await prisma.chatSession.count({ where: { id: deleteSession.id } }), 0);
+  assert.equal(await prisma.message.count({ where: { sessionId: deleteSession.id } }), 0);
+  assert.equal(await prisma.transaction.count({ where: { userId: disposable.id } }), 0);
+  assert.equal(await prisma.pushToken.count({ where: { userId: disposable.id } }), 0);
+  assert.equal(await prisma.kundliProfile.count({ where: { userId: disposable.id } }), 0);
+  assert.equal(await prisma.review.count({ where: { userId: disposable.id } }), 0);
+  assert.equal(await prisma.userBlock.count({ where: { blockerId: disposable.id } }), 0);
+  assert.equal(await prisma.contentReport.count({ where: { reporterId: disposable.id } }), 0);
+  assert.equal((await request("/api/mobile/me", deleteToken)).status, 404);
+  assert.equal((await request("/api/user/profile", mobileToken(astrologer), "DELETE")).status, 403);
+  console.log("PASS: production web sign-in rejects phone-only bypass; account deletion blocks active consultations, rejects staff deletion and removes disposable account data and notification tokens.");
   gatewayOrder.id = "order_intro456";
   gatewayPayment.id = "pay_intro456";
   gatewayPayment.order_id = gatewayOrder.id;

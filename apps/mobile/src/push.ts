@@ -7,6 +7,15 @@ import { api } from "@/src/api";
 
 const PUSH_TOKEN_KEY = "astrowalla_push_token";
 
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
+
 export async function registerPushToken(appType: "USER" | "ASTROLOGER") {
   if (!Device.isDevice) return;
 

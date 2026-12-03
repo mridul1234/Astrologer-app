@@ -2,6 +2,8 @@ import * as SecureStore from "expo-secure-store";
 import { createContext, useCallback, useContext, useEffect, useState, type PropsWithChildren } from "react";
 import { api } from "@/src/api";
 import { registerPushToken, unregisterPushToken } from "@/src/push";
+import { AppState } from "react-native";
+import * as Notifications from "expo-notifications";
 
 type User = {
   id: string; name: string; walletBalance: number; freeMinutesLeft: number; introOfferUsed: boolean;
@@ -42,7 +44,20 @@ export function SessionProvider({ children }: PropsWithChildren) {
 
   useEffect(() => { refresh(); }, [refresh]);
   useEffect(() => {
-    if (user) void registerPushToken("USER").catch(() => undefined);
+    if (!user) return;
+    let registering = false;
+    let active = true;
+    const register = async () => {
+      if (!active || registering) return;
+      registering = true;
+      try { await registerPushToken("USER"); }
+      catch { console.warn("Push registration unavailable; will retry when the app resumes."); }
+      finally { registering = false; }
+    };
+    void register();
+    const state = AppState.addEventListener("change", value => { if (value === "active") void register(); });
+    const token = Notifications.addPushTokenListener(() => void register());
+    return () => { active = false; state.remove(); token.remove(); };
   }, [user?.id]);
   const setToken = async (token: string) => { await SecureStore.setItemAsync("astrowalla_access_token", token); await refresh(); };
   const logout = async () => { await unregisterPushToken(); await SecureStore.deleteItemAsync("astrowalla_access_token"); setError(null); setUser(null); };

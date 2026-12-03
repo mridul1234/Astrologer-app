@@ -3,12 +3,19 @@
     "name": "AstroWalla",
     "icon": "./assets/app-icon.png",
     "slug": "astrowalla",
+    "owner": "mridulbansals-team",
+    "extra": {
+      "eas": {
+        "projectId": "e577e5f6-78c6-479c-975d-d7209bb24d70"
+      }
+    },
     "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "astrowalla",
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.astrowalla.app",
+      "googleServicesFile": "./google-services.json",
       "versionCode": 1,
       "newArchEnabled": false,
       "adaptiveIcon": {

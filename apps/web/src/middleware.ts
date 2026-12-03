@@ -20,7 +20,7 @@ export default auth((req) => {
   }
 
   // Public paths — always accessible (exact match)
-  const publicPaths = ["/", "/login", "/admin/login", "/astrologer/login", "/api/dev/seed-admin"];
+  const publicPaths = ["/", "/login", "/admin/login", "/astrologer/login"];
   // Public path prefixes — legal/info pages accessible without login
   const publicPrefixes = [
     "/privacy-policy",
@@ -68,5 +68,6 @@ export default auth((req) => {
 });
 
 export const config = {
+  runtime: "nodejs",
   matcher: ["/((?!api|_next/static|_next/image|favicon.ico|.*\\.(?:jpg|jpeg|png|gif|svg|ico|webp|woff|woff2|ttf|otf|mp4|mp3|pdf)).*)"],
 };

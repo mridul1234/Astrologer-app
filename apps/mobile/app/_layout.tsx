@@ -4,6 +4,7 @@ import { ActivityIndicator, StyleSheet, Text, TextInput, View } from "react-nati
 import { useFonts, NunitoSans_400Regular, NunitoSans_500Medium, NunitoSans_600SemiBold, NunitoSans_700Bold, NunitoSans_800ExtraBold } from "@expo-google-fonts/nunito-sans";
 import { PendingChatProvider } from "@/src/pending-chat";
 import { SessionProvider } from "@/src/session";
+import { NotificationNavigation } from "@/src/NotificationNavigation";
 import { colors, fonts } from "@/src/ui";
 
 export default function RootLayout() {
@@ -32,6 +33,7 @@ export default function RootLayout() {
       <PendingChatProvider>
         <StatusBar style="dark" />
         <Stack screenOptions={{ headerShown: false, animation: "fade" }} />
+        <NotificationNavigation />
       </PendingChatProvider>
     </SessionProvider>
   );

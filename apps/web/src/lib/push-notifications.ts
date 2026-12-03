@@ -36,14 +36,30 @@ async function sendExpoPushMessages(messages: Array<PushPayload & { to: string }
           data: message.data || {},
           sound: "default",
           priority: "high",
+          channelId: "default",
         }))),
+        signal: AbortSignal.timeout(10000),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok) {
         failed += chunk.length;
-        console.error("Expo push send failed:", response.status, result);
+        console.error("Expo push send failed:", response.status);
       } else {
-        sent += chunk.length;
+        const tickets = Array.isArray(result?.data) ? result.data : [];
+        const invalidTokens: string[] = [];
+        for (let offset = 0; offset < chunk.length; offset++) {
+          const ticket = tickets[offset];
+          if (ticket?.status === "ok" && typeof ticket.id === "string") sent++;
+          else {
+            failed++;
+            console.error("Expo push rejected:", ticket?.details?.error || "Invalid ticket response");
+            if (ticket?.details?.error === "DeviceNotRegistered") invalidTokens.push(chunk[offset].to);
+          }
+        }
+        if (invalidTokens.length) {
+          await prisma.pushToken.updateMany({ where: { token: { in: invalidTokens } }, data: { enabled: false } })
+            .catch(() => console.error("Could not disable expired push tokens"));
+        }
       }
     } catch (error) {
       failed += chunk.length;

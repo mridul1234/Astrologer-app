@@ -94,18 +94,35 @@ async function sendPushToUsers(userIds: string[], payload: { title: string; body
       data: payload.data || {},
       sound: "default",
       priority: "high",
+      channelId: "default",
     }));
   if (messages.length === 0) return;
   for (let index = 0; index < messages.length; index += 100) {
-    await fetch("https://exp.host/--/api/v2/push/send", {
+    const chunk = messages.slice(index, index + 100);
+    try {
+      const response = await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST",
       headers: {
         Accept: "application/json",
         "Accept-Encoding": "gzip, deflate",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(messages.slice(index, index + 100)),
-    }).catch((error) => console.error("[Push] Send error:", error));
+        body: JSON.stringify(chunk),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) { console.error("[Push] Gateway rejected request:", response.status); continue; }
+      const result = await response.json();
+      const tickets = Array.isArray(result?.data) ? result.data : [];
+      const invalidTokens: string[] = [];
+      for (let offset = 0; offset < chunk.length; offset++) {
+        const ticket = tickets[offset];
+        if (ticket?.status !== "ok") {
+          console.error("[Push] Notification rejected:", ticket?.details?.error || "Invalid ticket response");
+          if (ticket?.details?.error === "DeviceNotRegistered") invalidTokens.push(chunk[offset].to);
+        }
+      }
+      if (invalidTokens.length) await prisma.pushToken.updateMany({ where: { token: { in: invalidTokens } }, data: { enabled: false } });
+    } catch (error) { console.error("[Push] Send error:", error); }
   }
 }
 
