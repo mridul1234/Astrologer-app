@@ -51,6 +51,7 @@ export async function POST(req: NextRequest) {
     const debit = await tx.transaction.findFirst({ where: { userId: current.userId, type: "DEBIT", reason: { in: [`Chat - session ${sessionId}`, `Intro Chat Pass minute - session ${sessionId}`] } } });
     if (current.totalCost > 0 || messages || debit) return false;
     await tx.chatSession.update({ where: { id: sessionId }, data: { status: "ENDED", endedAt: new Date() } });
+    await tx.message.deleteMany({ where: { sessionId } });
     await tx.transaction.create({ data: { userId: current.userId, amount: 0, type: "CREDIT", reason: isUser ? "Chat cancelled by user before astrologer joined (no charge)" : "Chat cancelled by astrologer (no charge)" } });
     return true;
   }, { timeout: 15000 });

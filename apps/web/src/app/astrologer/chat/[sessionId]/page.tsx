@@ -81,6 +81,11 @@ export default function AstrologerChatPage() {
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const endedRef = useRef(false);
+  useEffect(() => {
+    endedRef.current = ended;
+    if (ended) { setMessages([]); setInput(""); setIsTyping(false); }
+  }, [ended]);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -155,6 +160,7 @@ export default function AstrologerChatPage() {
         socket.on("disconnect", () => setConnected(false));
 
         socket.on("receive_message", (msg: { id: string; senderId: string; content: string; createdAt: string }) => {
+          if (endedRef.current) return;
           setMyUserId((uid) => {
             const isMe = msg.senderId === uid;
             setMessages((prev) => {
@@ -381,7 +387,7 @@ export default function AstrologerChatPage() {
             </div>
           )}
 
-          {messages.map((msg) => {
+          {(ended ? [] : messages).map((msg) => {
             const isSystem = msg.senderId === "system";
             const isLatest = msg.id === latestMsgId;
             const parsed = parseMessageContent(msg.content);

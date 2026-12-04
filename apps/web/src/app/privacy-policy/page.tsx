@@ -11,7 +11,7 @@ const sections = [
       "Usage data such as pages visited, features used, and session duration",
       "Payment information processed securely via Razorpay (we do not store card details)",
       "Birth profile information you provide: name, date and time of birth, and birthplace",
-      "Chat session metadata and conversation content, including messages and images you choose to send; conversations are stored to provide chat history",
+      "Live consultation messages and images are processed while a session is active. Completed consultation transcripts are deleted and cannot be reopened; consultation receipts remain available",
       "Notification tokens and device platform when push notifications are enabled",
       "Safety reports, reported message copies, review notes, and the accounts you block",
     ],
@@ -62,7 +62,8 @@ const sections = [
     title: "6. Data Retention",
     content: [
       "Account data is retained for the duration of your active account",
-      "Chat content, birth details and wallet history are retained while your account is active; no automatic 90-day chat deletion is currently implemented",
+      "Message text and shared images are deleted when a consultation ends. Dates, charges, ratings, birth details and wallet records remain while your account is active",
+      "Copies of messages reported before a session ends may be retained separately for authorized safety investigations; they are not available as conversation history",
       "Deleting your account in the app removes its data from the active application database; backup copies may remain until backups expire",
       "You can also request account deletion at /delete-account without installing or signing into the app; support verifies ownership before acting",
       "Where records must be retained to comply with applicable law, support will explain the required retention",
@@ -103,7 +104,7 @@ export default function PrivacyPolicyPage() {
             ✦ Legal
           </div>
           <h1 className="text-4xl font-extrabold text-stone-900 mb-2">Privacy Policy</h1>
-          <p className="text-stone-500 text-sm font-medium">Last updated: 7 October 2026</p>
+          <p className="text-stone-500 text-sm font-medium">Last updated: 4 December 2026</p>
         </div>
       </div>
 

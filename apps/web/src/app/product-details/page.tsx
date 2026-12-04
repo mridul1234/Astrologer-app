@@ -7,7 +7,7 @@ const features = [
   { icon: "🔮", title: "Free Kundli Generation", desc: "Get your complete Vedic birth chart (Kundli) instantly with planetary positions, house analysis, Dasha periods, and more — completely free." },
   { icon: "✅", title: "Verified Astrologers", desc: "Every astrologer on AstroWalla goes through a rigorous 3-step verification: credential check, accuracy test, and live quality assessment." },
   { icon: "💰", title: "Prepaid Wallet System", desc: "Add money to your AstroWalla wallet and use it seamlessly across sessions. Secure payments via Razorpay with instant refunds." },
-  { icon: "⏱️", title: "Real-Time Session Billing", desc: "Pay only for the exact time you spend — billed by the minute. Sessions start and end with a single tap. Full session history available." },
+  { icon: "⏱️", title: "Real-Time Session Billing", desc: "Live one-to-one consultations are billed by the minute. Completed consultation receipts remain available; messages and shared images are deleted when a session ends." },
   { icon: "🔒", title: "100% Private & Secure", desc: "All conversations are end-to-end encrypted. Your personal information is never shared with anyone — not even the astrologer you speak with." },
 ];
 

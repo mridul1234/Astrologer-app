@@ -24,6 +24,7 @@ export async function POST(req: NextRequest) {
       create: { blockerId: user.id, blockedId: targetId }, update: {} });
     const active = await tx.chatSession.findMany({ where: { userId: session.userId, astrologerId: session.astrologerId, status: "ACTIVE" }, select: { id: true } });
     await tx.chatSession.updateMany({ where: { id: { in: active.map(row => row.id) }, status: "ACTIVE" }, data: { status: "ENDED", endedAt: new Date() } });
+    await tx.message.deleteMany({ where: { sessionId: { in: active.map(row => row.id) } } });
     return active.map(row => row.id);
   });
   await notifySafetyEnd(ended);

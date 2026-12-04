@@ -11,7 +11,6 @@ export async function GET(req: NextRequest) {
     orderBy: { startedAt: "desc" },
     include: {
       astrologer: { include: { user: { select: { name: true } } } },
-      messages: { orderBy: { createdAt: "desc" }, take: 1 },
     },
   });
 
@@ -29,7 +28,7 @@ export async function GET(req: NextRequest) {
         profileImage: session.astrologer.profileImage,
         ratePerMin: session.astrologer.ratePerMin,
       },
-      lastMessage: session.messages[0] || null,
+      lastMessage: null,
     })),
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }

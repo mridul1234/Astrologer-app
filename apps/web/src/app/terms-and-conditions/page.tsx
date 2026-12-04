@@ -13,11 +13,11 @@ const clauses = [
   },
   {
     title: "3. Nature of Services",
-    content: "AstroWalla provides a marketplace platform connecting users with independent astrologers. The consultations are for entertainment and guidance purposes only. AstroWalla does not endorse or guarantee the accuracy of any astrological predictions made by astrologers on the platform.",
+    content: "AstroWalla connects individual users with independent human astrologers for live one-to-one consultations. Consultations are for entertainment and guidance purposes only, not medical, legal or financial advice. Messages and shared images are deleted when the session ends and cannot be reopened or replayed. Consultation dates, charges, receipts and ratings remain available. Reported-message evidence may be retained separately for safety investigations. AstroWalla does not endorse or guarantee the accuracy of astrological predictions.",
   },
   {
     title: "4. Wallet & Payments",
-    content: "The AstroWalla Wallet is a prepaid balance used exclusively within the platform. Wallet top-ups are processed via Razorpay and are non-transferable. Sessions are billed per minute at the rate displayed on each astrologer's profile. All prices are in Indian Rupees (INR) and inclusive of applicable taxes.",
+    content: "The AstroWalla Wallet is a prepaid balance used exclusively for live one-to-one human consultations, including the introductory chat offer. It does not purchase recorded sessions, downloadable reports or other digital content. Wallet top-ups are processed via Razorpay and are non-transferable. Sessions are billed per minute at the rate displayed on each astrologer's profile. All prices are in Indian Rupees (INR) and inclusive of applicable taxes.",
   },
   {
     title: "5. Refund Policy",
@@ -69,7 +69,7 @@ export default function TermsPage() {
             ✦ Legal
           </div>
           <h1 className="text-4xl font-extrabold text-stone-900 mb-2">Terms &amp; Conditions</h1>
-          <p className="text-stone-500 text-sm font-medium">Last updated: 1 January 2026</p>
+          <p className="text-stone-500 text-sm font-medium">Last updated: 4 December 2026</p>
         </div>
       </div>
 

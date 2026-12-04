@@ -51,7 +51,7 @@ function ChatCard({ item }: { item: ChatSession }) {
           <Status status={item.status} />
         </View>
         <Text style={styles.meta} numberOfLines={1}>{item.astrologer.speciality || "Vedic Astrology"} · ₹{item.astrologer.ratePerMin}/min</Text>
-        <Text style={styles.preview} numberOfLines={1}>{item.lastMessage?.content || `Started ${formatDate(item.startedAt)}`}</Text>
+        <Text style={styles.preview} numberOfLines={1}>{item.status === "ACTIVE" ? "Live consultation" : `Consultation receipt · ${formatDate(item.startedAt)} · ₹${item.totalCost}`}</Text>
       </View>
     </Pressable>
   );

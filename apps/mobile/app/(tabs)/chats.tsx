@@ -166,6 +166,7 @@ export default function ChatsScreen() {
               <Text style={styles.compactTitle}>Chat with astrologers</Text>
               <Text style={styles.compactSub}>{online} online now</Text>
             </View>
+            <Text style={styles.paywallText}>Live one-to-one consultations. Messages and shared images are deleted when the session ends. Consultation receipts remain available.</Text>
           </>
         }
         ListEmptyComponent={
@@ -200,6 +201,7 @@ export default function ChatsScreen() {
             </View>
             <Text style={styles.paywallTitle}>Start with a little magic</Text>
             <Text style={styles.paywallText}>Pay ₹1 once to unlock your first 3 minutes. After that, normal wallet billing starts based on the astrologer's per-minute price.</Text>
+            <Text style={styles.paywallText}>Messages and shared images are deleted when the consultation ends. Only the receipt remains available.</Text>
             <Pressable
               disabled={paying}
               style={({ pressed }) => [styles.paywallButton, (pressed || paying) && styles.paywallButtonPressed, paying && styles.paywallButtonDisabled]}

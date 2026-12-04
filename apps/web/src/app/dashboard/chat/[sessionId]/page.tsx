@@ -111,7 +111,10 @@ export default function UserChatPage() {
   const astrologerJoinedRef = useRef(false);
   const billingStartedRef = useRef(false);
 
-  useEffect(() => { endedRef.current = ended; }, [ended]);
+  useEffect(() => {
+    endedRef.current = ended;
+    if (ended) { setMessages([]); setInput(""); setIsTyping(false); }
+  }, [ended]);
   useEffect(() => { astrologerJoinedRef.current = astrologerJoined; }, [astrologerJoined]);
   useEffect(() => { billingStartedRef.current = billingStarted; }, [billingStarted]);
 
@@ -234,6 +237,7 @@ export default function UserChatPage() {
         socket.on("disconnect", () => setConnected(false));
 
         socket.on("receive_message", (msg: { id: string; senderId: string; content: string; createdAt: string }) => {
+          if (endedRef.current) return;
           setMyUserId((uid) => {
             const isMe = msg.senderId === uid;
             setMessages((prev) => {
@@ -788,7 +792,7 @@ export default function UserChatPage() {
             </div>
           )}
 
-          {messages.map((msg) => {
+          {(ended ? [] : messages).map((msg) => {
             const isSystem = msg.senderId === "system";
             const isLatest = msg.id === latestMsgId;
             const parsed = parseMessageContent(msg.content);

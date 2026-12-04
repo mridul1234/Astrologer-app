@@ -16,6 +16,7 @@ export async function GET(
       where: { id: sessionId },
       include: {
         messages: {
+          where: { session: { status: "ACTIVE" } },
           orderBy: { createdAt: "asc" },
         },
         astrologer: {
@@ -39,7 +40,9 @@ export async function GET(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    return NextResponse.json(chatSession);
+    return NextResponse.json({ ...chatSession, user: { ...chatSession.user, kundliProfile: chatSession.status === "ACTIVE" ? chatSession.user.kundliProfile : null },
+      messages: chatSession.status === "ACTIVE" ? chatSession.messages.filter(message => message.createdAt >= chatSession.startedAt) : [],
+      transcriptAvailable: chatSession.status === "ACTIVE" }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("Fetch session error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

@@ -34,6 +34,7 @@ export async function PATCH(req: NextRequest) {
         { userId: report.targetId, astrologer: { userId: report.reporterId } },
       ] }, select: { id: true } });
       await tx.chatSession.updateMany({ where: { id: { in: sessions.map(session => session.id) } }, data: { status: "ENDED", endedAt: new Date() } });
+      await tx.message.deleteMany({ where: { sessionId: { in: sessions.map(session => session.id) } } });
       return sessions.map(session => session.id);
     });
     await notifySafetyEnd(ended);

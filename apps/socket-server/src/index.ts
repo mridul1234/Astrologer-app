@@ -41,6 +41,7 @@ setInterval(async () => {
         await endSession(s.id, "astrologer_timeout");
       }
     }
+    await prisma.message.deleteMany({ where: { session: { status: "ENDED" } } });
   } catch (err) {
     console.error("[GhostCleanup] Error:", err);
   }
@@ -57,6 +58,7 @@ interface SessionMeta {
 const billingTimers = new Map<string, NodeJS.Timeout>();
 const activeSessions = new Map<string, SessionMeta>();
 const billingStarting = new Set<string>();
+const closingSessions = new Map<string, string>();
 const billingInterval = process.env.NODE_ENV === "test" ? 1000 : 60_000;
 
 async function interactionBlocked(first: string, second: string) {
@@ -73,6 +75,7 @@ async function participantSession(sessionId: string, userId: string) {
 // Database state is authoritative even if the web-to-socket notification fails.
 setInterval(async () => {
   try {
+    for (const [sessionId, reason] of closingSessions) await endSession(sessionId, reason);
     const ended = await prisma.chatSession.findMany({ where: { id: { in: [...activeSessions.keys()] }, status: "ENDED" }, select: { id: true } });
     for (const session of ended) await endSession(session.id, "blocked_or_ended");
   } catch (error) { console.error("[Safety] Session sync failed", error); }
@@ -157,6 +160,7 @@ io.on("connection", (socket) => {
       const isParticipant =
         session.userId === userId || session.astrologer.userId === userId;
       if (!isParticipant) return socket.emit("error", { message: "Unauthorized" });
+      if (closingSessions.has(sessionId)) return socket.emit("error", { message: "This consultation is closing. Please wait." });
       if (session.status !== "ACTIVE" || await interactionBlocked(session.userId, session.astrologer.userId)) {
         return socket.emit("session_ended", { sessionId, reason: "blocked_or_ended" });
       }
@@ -375,6 +379,7 @@ io.on("connection", (socket) => {
     "send_message",
     async ({ sessionId, content }: { sessionId: string; content: string }, acknowledge?: (result: { success: boolean; message?: unknown; error?: string }) => void) => {
       const reply = (result: { success: boolean; message?: unknown; error?: string }) => { if (typeof acknowledge === "function") acknowledge(result); };
+      if (closingSessions.has(sessionId)) { reply({ success: false, error: "This consultation is closing" }); return; }
       if (typeof content !== "string" || !content.trim() || content.length > 850_000) { reply({ success: false, error: "Message is empty or too large" }); return; }
       try {
         const session = await prisma.chatSession.findUnique({
@@ -400,10 +405,9 @@ io.on("connection", (socket) => {
         const recipientInRoom = socketsInRoom.some(s => s.data.userId === recipientId);
         if (!recipientInRoom) {
           const senderName = userId === session.userId ? session.user.name : session.astrologer.user.name;
-          const isImage = content.trim().startsWith("{\"type\":\"image\"");
           void sendPushToUsers([recipientId], {
             title: `New message from ${senderName}`,
-            body: isImage ? "Sent you an image." : content.trim().slice(0, 120),
+            body: "Open your active consultation to read the message.",
             data: { type: "chat_message", sessionId },
           });
         }
@@ -437,6 +441,7 @@ io.on("connection", (socket) => {
 
 // ─── End Session Helper ───────────────────────────────────────────────────────
 async function endSession(sessionId: string, reason: string) {
+  closingSessions.set(sessionId, reason);
   const timer = billingTimers.get(sessionId);
   if (timer) {
     clearInterval(timer);
@@ -448,11 +453,14 @@ async function endSession(sessionId: string, reason: string) {
     await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "ChatSession" WHERE id = ${sessionId} FOR UPDATE`;
       await tx.chatSession.updateMany({ where: { id: sessionId, status: "ACTIVE" }, data: { status: "ENDED", endedAt: new Date() } });
+      await tx.message.deleteMany({ where: { sessionId } });
     }, { timeout: 15000 });
   } catch (err) {
     console.error("[endSession] DB error:", err);
+    return;
   }
 
+  closingSessions.delete(sessionId);
   io.to(sessionId).emit("session_ended", { sessionId, reason });
   io.in(sessionId).socketsLeave(sessionId);
 }
@@ -475,9 +483,11 @@ app.post("/internal/session-ended", async (req, res) => {
 });
 
 // ─── Health check ─────────────────────────────────────────────────────────────
-app.get("/health", (_req, res) => res.json({ status: "ok" }));
+app.get("/health", (_req, res) => res.json({ status: "ok", commit: process.env.RENDER_GIT_COMMIT || "local" }));
 
 const PORT = parseInt(process.env.PORT || "3001");
+void prisma.message.deleteMany({ where: { session: { status: "ENDED" } } })
+  .catch(() => console.error("[Retention] Completed transcript cleanup will retry"));
 httpServer.listen(PORT, () => {
   console.log(`[Socket.io] Server running on http://localhost:${PORT}`);
 });

@@ -20,6 +20,7 @@ type ChatSession = {
   id: string;
   status: string;
   startedAt: string;
+  endedAt?: string | null;
   totalCost?: number;
   messages: Message[];
   astrologer: { id: string; profileImage?: string | null; user: { name: string }; ratePerMin: number };
@@ -63,6 +64,21 @@ export default function ChatScreen() {
   const socket = useRef<Socket | null>(null);
   const list = useRef<FlatList<Message>>(null);
   const freeMinutesLeftRef = useRef(0);
+  const endedRef = useRef(false);
+
+  useEffect(() => {
+    endedRef.current = ended;
+    if (!ended) return;
+    setChat(current => current ? { ...current, status: "ENDED", messages: [] } : current);
+    setText("");
+    setTyping(false);
+    setBillingStarted(false);
+    let active = true;
+    void api<ChatSession>(`/api/chat/session/${sessionId}`).then(receipt => {
+      if (active && endedRef.current) setChat({ ...receipt, messages: [] });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [ended, sessionId]);
 
   useEffect(() => {
     let active = true;
@@ -76,7 +92,8 @@ export default function ChatScreen() {
         api<KundliProfile | null>("/api/user/kundli").then(setKundli).catch(() => undefined);
         if (!active) return;
 
-        const allMessages = session.messages || [];
+        endedRef.current = session.status === "ENDED";
+        const allMessages = session.status === "ACTIVE" ? session.messages || [] : [];
         const startedAtMs = new Date(session.startedAt).getTime();
         const currentMessages = allMessages.filter((message) => new Date(message.createdAt).getTime() >= startedAtMs);
         setChat({ ...session, messages: allMessages });
@@ -90,6 +107,7 @@ export default function ChatScreen() {
         if (currentMessages.length > 0) setAstrologerJoined(true);
         if ((session.totalCost || 0) > 0 && session.status !== "ENDED") setBillingStarted(true);
 
+        if (session.status !== "ACTIVE") return;
         const client = io(process.env.EXPO_PUBLIC_SOCKET_URL || "http://10.0.2.2:3001", {
           auth: { token: token.token },
           transports: ["websocket"],
@@ -111,6 +129,7 @@ export default function ChatScreen() {
           setIntroSecondsLeft((current) => (current > 0 ? current : freeMinutesLeftRef.current * 60));
         });
         client.on("receive_message", (message: Message) => {
+          if (endedRef.current) return;
           setAstrologerJoined(true);
           setChat((current) => {
             if (!current || current.messages.some((item) => item.id === message.id)) return current;
@@ -130,11 +149,13 @@ export default function ChatScreen() {
           }
         });
         client.on("session_cancelled", () => {
+          endedRef.current = true;
           setEndReason("cancelled");
           setEnded(true);
           void refresh();
         });
         client.on("session_ended", ({ reason }: { reason?: string } = {}) => {
+          endedRef.current = true;
           setEndReason(reason || null);
           setEnded(true);
           setBillingStarted(false);
@@ -318,8 +339,6 @@ export default function ChatScreen() {
 
   const name = chat.astrologer.user.name;
   const introActive = isFreeMinute && introSecondsLeft > 0;
-  const sessionStartedAt = new Date(chat.startedAt).getTime();
-  const hasHistory = chat.messages.some((message) => new Date(message.createdAt).getTime() < sessionStartedAt);
   const compactHeader = width < 380;
   const safetyBlocked = () => { clearPendingChat(sessionId); setEnded(true); setBillingStarted(false); setReviewSubmitted(true); setEndReason("blocked_or_ended"); void refresh(); };
   const safeTop = Math.max(insets.top, Platform.OS === "android" ? StatusBar.currentHeight || 0 : 0);
@@ -389,25 +408,21 @@ export default function ChatScreen() {
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <FlatList
           ref={list}
-          data={chat.messages}
+          data={ended ? [] : chat.messages}
           keyExtractor={(item) => item.id}
           onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
           contentContainerStyle={styles.messages}
           ListHeaderComponent={
             <View>
-              {hasHistory ? <View style={styles.historyDivider}><Text style={styles.historyDividerText}>Previous conversation</Text></View> : null}
-              {!hasHistory ? <View style={styles.today}><Text style={styles.todayText}>Today</Text></View> : null}
+              {ended ? <><Text style={styles.endedTitle}>Consultation receipt</Text><Text style={styles.endedText}>{name} · {new Date(chat.startedAt).toLocaleDateString("en-IN")} · {chat.endedAt ? `₹${chat.totalCost || 0}` : "Final charge pending"}</Text><Text style={styles.endedText}>Messages and shared images are removed when a consultation ends.</Text></> : null}
+              {!ended ? <View style={styles.today}><Text style={styles.todayText}>Today</Text></View> : null}
             </View>
           }
-          renderItem={({ item, index }) => {
+          renderItem={({ item }) => {
             const mine = item.senderId === user?.id;
             const parsed = parseMessageContent(item.content);
-            const isCurrentMessage = new Date(item.createdAt).getTime() >= sessionStartedAt;
-            const previousItem = index > 0 ? chat.messages[index - 1] : null;
-            const showCurrentDivider = hasHistory && isCurrentMessage && (!previousItem || new Date(previousItem.createdAt).getTime() < sessionStartedAt);
             return (
               <>
-                {showCurrentDivider ? <View style={styles.historyDivider}><Text style={styles.historyDividerText}>New session</Text></View> : null}
                 <View style={[styles.messageRow, mine ? styles.mine : styles.theirs]}>
                 <View style={[styles.bubble, parsed.type === "image" && styles.imageBubble, mine ? styles.mineBubble : styles.theirBubble]}>
                   {parsed.type === "image" ? (

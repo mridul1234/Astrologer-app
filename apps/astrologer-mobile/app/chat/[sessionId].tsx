@@ -49,6 +49,12 @@ export default function AstrologerChatScreen() {
   const [myUserId, setMyUserId] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const endedRef = useRef(false);
+
+  useEffect(() => {
+    endedRef.current = ended;
+    if (ended) { setMessages([]); setInput(""); setTyping(false); setBillingStarted(false); }
+  }, [ended]);
 
   useEffect(() => {
     let mounted = true;
@@ -64,7 +70,9 @@ export default function AstrologerChatScreen() {
         setMyUserId(uid);
         setSession(sessionData);
         setEnded(sessionData.status === "ENDED");
-        setMessages((sessionData.messages || []).map((m) => ({ ...m, isMe: m.senderId === uid })));
+        endedRef.current = sessionData.status !== "ACTIVE";
+        setMessages((sessionData.status === "ACTIVE" ? sessionData.messages || [] : []).map((m) => ({ ...m, isMe: m.senderId === uid })));
+        if (sessionData.status !== "ACTIVE") return;
         const socket = io(SOCKET_URL, { auth: { token: tokenData.token }, transports: ["websocket"], timeout: 60000 });
         socketRef.current = socket;
         socket.on("connect", () => {
@@ -73,13 +81,14 @@ export default function AstrologerChatScreen() {
         });
         socket.on("disconnect", () => setConnected(false));
         socket.on("billing_started", () => setBillingStarted(true));
-        socket.on("session_ended", () => setEnded(true));
+        socket.on("session_ended", () => { endedRef.current = true; setEnded(true); });
         socket.on("user_typing", ({ isTyping }: { isTyping: boolean }) => {
           setTyping(isTyping);
           if (typingTimeout.current) clearTimeout(typingTimeout.current);
           if (isTyping) typingTimeout.current = setTimeout(() => setTyping(false), 3000);
         });
         socket.on("receive_message", (msg: { id: string; senderId: string; content: string; createdAt: string }) => {
+          if (endedRef.current) return;
           setMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, { ...msg, isMe: msg.senderId === uid }]);
         });
       } catch (error) {
@@ -165,7 +174,7 @@ export default function AstrologerChatScreen() {
         )}
 
         <FlatList
-          data={messages}
+          data={ended ? [] : messages}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.messages}
           renderItem={({ item }) => <Bubble item={item} userInitial={userName[0]} />}

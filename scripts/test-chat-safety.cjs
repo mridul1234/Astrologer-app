@@ -70,6 +70,11 @@ async function main() {
   const seeker = await prisma.user.create({ data: { name: "QA seeker", email: "qa-seeker@example.invalid", password: "test-only", introOfferUsed: true, walletBalance: 100 } });
   const astrologer = await prisma.user.create({ data: { name: "QA provider", email: "qa-provider@example.invalid", password: "test-only", role: "ASTROLOGER", astrologerProfile: { create: { ratePerMin: 1, isOnline: true } } }, include: { astrologerProfile: true } });
   const outsider = await prisma.user.create({ data: { name: "QA outsider", email: "qa-outsider@example.invalid", password: "test-only" } });
+  const legacyEnded = await prisma.chatSession.create({ data: { userId: seeker.id, astrologerId: astrologer.astrologerProfile.id, status: "ENDED", endedAt: new Date(), totalCost: 12 } });
+  await prisma.message.createMany({ data: [
+    { sessionId: legacyEnded.id, senderId: seeker.id, content: "QA legacy completed text" },
+    { sessionId: legacyEnded.id, senderId: astrologer.id, content: '{"type":"image","uri":"data:image/png;base64,QA"}' },
+  ] });
   child(path.resolve("apps/socket-server/dist/index.js"), [], process.cwd(), { PORT: "3106" });
   const productionBuild = process.argv.includes("--production-build");
   child(webRequire.resolve("next/dist/bin/next"), [productionBuild ? "start" : "dev", "--port", "3105"], path.resolve("apps/web"), { NODE_ENV: productionBuild ? "production" : "development" });
@@ -77,6 +82,15 @@ async function main() {
   await waitReady(base + "/api/user/blocks");
   const token = mobileToken(seeker);
   const otherToken = mobileToken(outsider);
+  assert.equal(await prisma.message.count({ where: { sessionId: legacyEnded.id } }), 0, "Startup must purge existing ended text and images");
+  const endedReceipt = await request(`/api/chat/session/${legacyEnded.id}`, token);
+  assert.equal(endedReceipt.status, 200);
+  assert.equal(endedReceipt.body.totalCost, 12);
+  assert.equal(endedReceipt.body.messages.length, 0);
+  assert.equal(endedReceipt.body.transcriptAvailable, false);
+  assert.equal((await request(`/api/chat/session/${legacyEnded.id}`, mobileToken(astrologer))).body.messages.length, 0);
+  assert.equal((await request(`/api/chat/session/${legacyEnded.id}`, otherToken)).status, 403);
+  assert.equal((await request("/api/mobile/chats", token)).body.sessions.find(row => row.id === legacyEnded.id).lastMessage, null);
   const csrfResponse = await fetch(base + "/api/auth/csrf");
   const csrf = await csrfResponse.json();
   const csrfCookie = csrfResponse.headers.getSetCookie().map(cookie => cookie.split(";")[0]).join("; ");
@@ -99,7 +113,7 @@ async function main() {
   }
   const started = await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id });
   assert.equal(started.status, 200);
-  const session = await prisma.chatSession.findFirstOrThrow({ where: { userId: seeker.id } });
+  const session = await prisma.chatSession.findUniqueOrThrow({ where: { id: started.body.sessionId } });
   assert.equal((await request("/api/user/blocks", otherToken, "POST", { sessionId: session.id })).status, 403);
   assert.equal((await request("/api/user/reports", otherToken, "POST", { sessionId: session.id, reason: "Other", details: "QA" })).status, 403);
   const first = await connect(seeker), provider = await connect(astrologer), stranger = await connect(outsider);
@@ -110,12 +124,18 @@ async function main() {
   await event(first, "balance_update", () => provider.emit("join_session", { sessionId: session.id }));
   const message = await event(first, "receive_message", () => provider.emit("send_message", { sessionId: session.id, content: "QA message to report" }));
   assert.ok(!message.id.startsWith("tmp_"));
+  await event(first, "receive_message", () => provider.emit("send_message", { sessionId: session.id, content: '{"type":"image","uri":"data:image/png;base64,QA"}' }));
+  const liveTranscript = await request(`/api/chat/session/${session.id}`, token);
+  assert.equal(liveTranscript.body.transcriptAvailable, true);
+  assert.equal(liveTranscript.body.messages.length, 2, "Live text and images must still work");
   assert.equal((await request("/api/user/reports", token, "POST", { sessionId: session.id, messageId: message.id, reason: "Other", details: "Isolated QA report" })).status, 201);
   assert.equal((await request("/api/user/reports", token, "POST", { sessionId: session.id, messageId: "wrong-message", reason: "Other", details: "QA" })).status, 400);
   await event(first, "session_ended", async () => {
     assert.equal((await request("/api/user/blocks", token, "POST", { sessionId: session.id })).status, 200);
   });
   const before = await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } });
+  assert.equal(await prisma.message.count({ where: { sessionId: session.id } }), 0, "Blocking ends and purges the transcript atomically");
+  assert.equal((await request(`/api/chat/session/${session.id}`, token)).body.messages.length, 0);
   const cost = (await prisma.chatSession.findUniqueOrThrow({ where: { id: session.id } })).totalCost;
   await delay(2500);
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).walletBalance, before.walletBalance);
@@ -153,6 +173,7 @@ async function main() {
   const disconnected = event(first, "session_ended");
   provider.disconnect(); anotherProvider.disconnect();
   assert.equal((await disconnected).reason, "participant_disconnected");
+  assert.equal(await prisma.message.count({ where: { sessionId: resumedSession } }), 0, "Disconnect end must delete completed content");
   const stoppedBalance = (await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).walletBalance;
   await delay(1500);
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: seeker.id } })).walletBalance, stoppedBalance);
@@ -172,8 +193,16 @@ async function main() {
   const review = data => mod.exports.PATCH({ json: async () => data });
   assert.equal((await review({ id: report.id, status: "RESOLVED", adminNote: "" })).status, 400);
   assert.equal((await review({ id: report.id, status: "RESOLVED", adminNote: "QA removal", action: "REMOVE_MESSAGE" })).status, 200);
-  assert.equal((await prisma.message.findUniqueOrThrow({ where: { id: message.id } })).content, "[Message removed by support]");
+  assert.equal(await prisma.message.findUnique({ where: { id: message.id } }), null, "A completed transcript must not survive moderation");
   assert.equal((await prisma.contentReport.findUniqueOrThrow({ where: { id: report.id } })).content, "QA message to report");
+  const explicit = await prisma.chatSession.create({ data: { userId: seeker.id, astrologerId: astrologer.astrologerProfile.id, totalCost: 15 } });
+  await prisma.userBlock.deleteMany({});
+  await prisma.message.create({ data: { sessionId: explicit.id, senderId: seeker.id, content: "QA explicit end transcript" } });
+  await event(first, "session_joined", () => first.emit("join_session", { sessionId: explicit.id }));
+  await event(first, "session_ended", () => first.emit("end_session", { sessionId: explicit.id }));
+  assert.equal(await prisma.message.count({ where: { sessionId: explicit.id } }), 0);
+  assert.equal((await prisma.chatSession.findUniqueOrThrow({ where: { id: explicit.id } })).totalCost, 15);
+  console.log("PASS: existing and newly ended transcripts (text/images) purged; receipt and report evidence preserved; active chat works; ended API/history replay denied for both participants and outsiders.");
   await prisma.astrologer.update({ where: { id: astrologer.astrologerProfile.id }, data: { isOnline: false } });
   await prisma.userBlock.deleteMany({});
   assert.equal((await request("/api/chat/start", token, "POST", { astrologerId: astrologer.astrologerProfile.id })).status, 409);

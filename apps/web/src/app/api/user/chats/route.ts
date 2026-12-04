@@ -19,10 +19,6 @@ export async function GET() {
             user: { select: { name: true } },
           },
         },
-        messages: {
-          orderBy: { createdAt: "desc" },
-          take: 1, // Only the last message for preview
-        },
         _count: {
           select: { messages: true },
         },
@@ -42,17 +38,11 @@ export async function GET() {
         profileImage: s.astrologer.profileImage,
         ratePerMin: s.astrologer.ratePerMin,
       },
-      lastMessage: s.messages[0]
-        ? {
-            content: s.messages[0].content,
-            createdAt: s.messages[0].createdAt,
-            senderId: s.messages[0].senderId,
-          }
-        : null,
+      lastMessage: null,
       messageCount: s._count.messages,
     }));
 
-    return NextResponse.json({ sessions: formatted });
+    return NextResponse.json({ sessions: formatted }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("Failed to fetch chats:", error);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
